@@ -23,6 +23,10 @@ export interface GradleBuildModel {
 	dependencies: GradleDependency[]
 	/** platform(...) / enforcedPlatform(...) / dependencyManagement { imports { mavenBom "…" } } */
 	platforms: MavenCoordinate[]
+	/** 루트 빌드에서 하위 프로젝트에 실제로 적용하는 플랫폼만 따로 추적합니다. */
+	inheritedPlatforms?: MavenCoordinate[]
+	bootPlugin?: string
+	dependencyManagementPlugin?: boolean
 	/** project(":x") 경로 (":x") */
 	projectDependencies: string[]
 	/** ext { set('k','v') } / ext { k = 'v' } / ext.k = 'v' / def k = 'v' / val k by extra("v") */
@@ -223,6 +227,12 @@ export function parseGradleBuild(text: string, kind: "gradle" | "gradle-kts"): G
 	const helpers = new Set(kind === "gradle" ? Array.from(masked.matchAll(/\bdef\s+([A-Za-z_]\w*)\s*\(/g), (m) => m[1]) : [])
 	const stack: Frame[] = []
 	const inside = (label: string) => stack.some((f) => f.label === label)
+	const addPlatform = (coordinate: MavenCoordinate) => {
+		model.platforms.push(coordinate)
+		if (stack.some((f) => INHERITING_LABELS.has(f.label))) {
+			(model.inheritedPlatforms ??= []).push(coordinate)
+		}
+	}
 
 	const parseDeclaration = (segment: string, maskedSegment: string): GradleDependency | undefined => {
 		const m = /^([A-Za-z_]\w*)(?=[\s('"])/.exec(segment)
@@ -269,7 +279,7 @@ export function parseGradleBuild(text: string, kind: "gradle" | "gradle-kts"): G
 		if (platform) {
 			const coordinate = parseCoordinate(platform[2])
 			if (coordinate) {
-				model.platforms.push(coordinate)
+				addPlatform(coordinate)
 			}
 			return coordinate ? undefined : unparsed()
 		}
@@ -313,6 +323,14 @@ export function parseGradleBuild(text: string, kind: "gradle" | "gradle-kts"): G
 		}
 		if (top?.label === "plugins") {
 			const id = /^id\s*\(?\s*(['"])([^'"]+)\1/.exec(segment)?.[2]
+			if (stack.length === 1 && !/\bapply\s*(?:\(\s*)?false\b/.test(maskedSegment)) {
+				if (id === "org.springframework.boot") {
+					const version = /\bversion\s*\(?\s*(['"])([^'"]+)\1/.exec(segment)?.[2]
+					if (version) model.bootPlugin = normalizeVariables(version)
+				} else if (id === "io.spring.dependency-management") {
+					model.dependencyManagementPlugin = true
+				}
+			}
 			if (id?.endsWith("-conventions")) {
 				signal(`convention plugin ${id}`)
 			}
@@ -322,7 +340,7 @@ export function parseGradleBuild(text: string, kind: "gradle" | "gradle-kts"): G
 			const bom = /^mavenBom\s*\(?\s*(['"])([^'"]*)\1/.exec(segment)
 			const coordinate = bom && parseCoordinate(bom[2])
 			if (coordinate) {
-				model.platforms.push(coordinate)
+				addPlatform(coordinate)
 			}
 			return undefined
 		}

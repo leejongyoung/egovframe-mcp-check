@@ -316,6 +316,19 @@ describe("checkArchitecture — 실패 파일 resource_link", () => {
 });
 
 describe("checkArchitecture — CSV 내보내기", () => {
+  it("Spring 차이를 Project 본문과 CSV에 실행환경 버전과 구분해 표시합니다", async () => {
+    await writeFile("build.gradle", `dependencies {
+      implementation platform("org.springframework.boot:spring-boot-dependencies:4.2.1")
+      implementation "org.springframework:spring-web:6.2.19-egov.2"
+    }`);
+    const { text } = await checkArchitecture({ projectPath: tmpDir, exportResults: true });
+    expect(text).toContain("Spring dependency comparison (not eGovFrame support): mismatch");
+    expect(text).toContain("spring-web:6.2.19-egov.2 (expected 7.1.1)");
+    const csv = (await fs.readdir(tmpDir)).find((name) => name.startsWith("Result_Project_"));
+    const report = await fs.readFile(path.join(tmpDir, csv!), "utf8");
+    expect(report).toMatch(/spring-bom-comparison.*mismatch.*spring-web:6\.2\.19-egov\.2 \(expected 7\.1\.1\)/);
+  });
+
   it("exportResults: true 면 결과가 있는 레이어와 Project 의 CSV 만 프로젝트 루트에 쓴다", async () => {
     await writeDaoProjectFixture();
     await writeFile(`${SRC}/web/FooController.java`, compliantController);

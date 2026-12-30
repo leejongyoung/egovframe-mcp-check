@@ -30,8 +30,15 @@
 | 실행환경 세대와 버전 | 모듈(`pom.xml`, `build.gradle`, `build.gradle.kts`)마다 세대(3.x / 4.x / 5.x)와 버전을 판정하고, 근거의 종류(source)와 내용(evidence)을 함께 보고합니다. |
 | 필수 라이브러리 4종 | `ptl-mvc`, `fdl-cmmn`, `fdl-logging`, `psl-dataaccess` 가 모듈에 적용되어 있는지 판정합니다. 판정하지 않는 모듈을 뺀 **모든 모듈에 적용**합니다. |
 | 버전 일관성 | 실행환경 의존성의 버전이 하나로 모이는지 판정합니다. |
+| Spring 의존성 비교 | Boot 4 또는 Framework 7 선언이 있으면 공개 Boot BOM과 별도로 대조합니다. **실행환경 판정에 영향을 주지 않으며 eGovFrame 5.1의 공식 지원이나 기동을 의미하지 않습니다.** |
 | 데이터 접근 설정 정보 | 스프링의 데이터 접근 설정이 있는지 모읍니다. **정보 항목이며 판정에 영향을 주지 않습니다.** |
 | 미분류 데이터 접근 파일 | DAO / Mapper 의 수집 대상이 아닌데 데이터 접근 타입을 직접 쓰는 파일을 모읍니다. 정보 항목입니다. |
+
+### Spring 의존성 비교
+
+- [Boot 4.1.4](https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-dependencies/4.1.4/spring-boot-dependencies-4.1.4.pom)의 Framework 7.0.12와 [Boot 4.2.1](https://repo.maven.apache.org/maven2/org/springframework/boot/spring-boot-dependencies/4.2.1/spring-boot-dependencies-4.2.1.pom)의 7.1.1을 각각 비교 기준으로 사용합니다. 직접 선언한 Boot·Framework·Security·Integration·Batch 모듈과 Jackson 3 core/databind, Servlet API, Hibernate Core를 비교합니다.
+- Maven Boot 부모와 BOM import, Gradle platform·mavenBom 및 버전을 명시한 Boot 플러그인을 읽습니다. 플러그인만으로 관리 버전을 추정하지 않습니다. 직접 지정한 버전과 로컬 관리 버전을 우선하며 `-egov.N`도 버전의 일부로 비교합니다.
+- `spring-bom-comparison`의 `match`는 비교한 값이 일치함을, `mismatch`는 고정 버전 차이를, `unknown`은 비교 기준이나 버전을 확인할 수 없음을 나타냅니다. 서버는 빌드 도구를 실행하지 않습니다. 외부 BOM 관리값은 정적 추정이며 실제 전이 의존성이나 실행 시 로딩 버전은 확인하지 않습니다.
 
 ### 판정하지 않는 모듈 (Skipped)
 

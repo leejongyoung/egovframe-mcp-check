@@ -68,6 +68,123 @@ describe("generationOfVersion", () => {
 	})
 })
 
+describe("Spring 의존성 비교", () => {
+	const bootGroup = "org.springframework.boot"
+	const framework = "org.springframework"
+
+	it.each([["4.1.4", "7.0.12"], ["4.2.1", "7.1.1"]])("Boot %s 부모의 Framework 버전을 실행환경과 구분합니다", (boot, version) => {
+		const summary = run({
+			"/p/pom.xml": pom(parent(bootGroup, "spring-boot-starter-parent", boot)
+				+ deps(dep(framework, "spring-context"), dep(framework, "spring-core", "6.2.19", "<scope>test</scope>"),
+					dep(framework, "spring-web", "6.2.19", "<optional>true</optional>"))),
+		})
+		expect(summary.generation).toBe("unknown")
+		expect(summary.versionConsistency.state).toBe("skipped")
+		expect(summary.modules[0].spring).toMatchObject({
+			status: "match", dependencies: [{ artifactId: "spring-context", version }],
+		})
+	})
+
+	it("5.1 실행환경 BOM을 Spring 버전으로 사용하지 않고 직접 선언과 관리 버전 차이를 보고합니다", () => {
+		const summary = run({
+			"/p/pom.xml": pom(parent("org.egovframe.boot", "egovframe-boot-starter-parent", "5.1.0")
+				+ props({ boot: "4.2.1" })
+				+ management(dep(bootGroup, "spring-boot-dependencies", "${boot}", "<type>pom</type><scope>import</scope>"),
+					dep(framework, "spring-web", "7.0.12"))
+				+ deps(rte5("ptl-mvc"), rte5("psl-dataaccess"), dep(framework, "spring-core"),
+					dep(framework, "spring-web"), dep(framework, "spring-context", "6.2.19-egov.2"))),
+		})
+		expect(summary).toMatchObject({ version: "5.1.0", generation: "5.x", result: "OK" })
+		expect(summary.modules[0].spring).toMatchObject({
+			status: "mismatch",
+			dependencies: [
+				{ artifactId: "spring-core", version: "7.1.1" },
+				{ artifactId: "spring-web", version: "7.0.12", expected: "7.1.1" },
+				{ artifactId: "spring-context", version: "6.2.19-egov.2", expected: "7.1.1" },
+			],
+		})
+	})
+
+	it("부모에서 물려받은 Boot 관리값을 자식의 Framework 속성으로 바꾼 경우를 찾습니다", () => {
+		const summary = run({
+			"/p/pom.xml": pom(parent(bootGroup, "spring-boot-starter-parent", "4.1.4")
+				+ "<groupId>com.ex</groupId><artifactId>root</artifactId><version>1.0</version><packaging>pom</packaging>"),
+			"/p/app/pom.xml": childPom("app", props({ "spring-framework.version": "7.1.1" }) + deps(dep(framework, "spring-core"))),
+		})
+		expect(summary.modules[0].spring).toBeUndefined()
+		expect(moduleOf(summary, "app/pom.xml").spring).toMatchObject({
+			status: "mismatch", dependencies: [{ version: "7.1.1", expected: "7.0.12" }],
+		})
+	})
+
+	it("치환하지 못한 직접 버전을 BOM 기본값으로 덮지 않습니다", () => {
+		const summary = run({
+			"/p/pom.xml": pom(parent(bootGroup, "spring-boot-starter-parent", "4.2.1") + deps(dep(framework, "spring-core", "${missing}"))),
+		})
+		expect(summary.modules[0].spring).toMatchObject({ status: "unknown", dependencies: [{ version: undefined }] })
+	})
+
+	it("Gradle의 Boot 플러그인만으로 버전 없는 의존성의 관리값을 단정하지 않습니다", () => {
+		const summary = run({
+			"/p/build.gradle": `plugins { id 'org.springframework.boot' version '4.2.1' }
+dependencies { implementation 'org.springframework:spring-web' }`,
+			"/p/app/build.gradle.kts": `plugins {
+	id("org.springframework.boot") version "4.1.4"
+	id("io.spring.dependency-management") version "1.1.7"
+}
+dependencies { implementation("org.springframework:spring-webflux") }`,
+		})
+		expect(moduleOf(summary, "build.gradle").spring?.status).toBe("unknown")
+		expect(moduleOf(summary, "app/build.gradle.kts").spring).toMatchObject({
+			status: "match", dependencies: [{ version: "7.0.12" }],
+		})
+	})
+
+	it("Gradle platform과 다른 Security 버전을 찾고, 비활성 플러그인과 테스트 선언은 제외합니다", () => {
+		const summary = run({
+			"/p/build.gradle.kts": `plugins { id("org.springframework.boot") version "4.1.4" apply false }
+dependencies {
+	implementation(platform("org.springframework.boot:spring-boot-dependencies:4.2.1"))
+	implementation("org.springframework:spring-webmvc")
+	implementation("org.springframework.security:spring-security-core:6.5.11-egov.2")
+	testImplementation("org.springframework:spring-test:6.2.19")
+}`,
+		})
+		expect(summary.modules[0].spring).toMatchObject({
+			status: "mismatch",
+			dependencies: [{ version: "7.1.1" }, { version: "6.5.11-egov.2", expected: "7.2.1" }],
+		})
+	})
+
+	it("루트 전용 Gradle 플랫폼과 하위 프로젝트에 적용하는 플랫폼을 구분합니다", () => {
+		const summary = run({
+			"/p/settings.gradle": `include ':app'`,
+			"/p/build.gradle": `dependencies { implementation platform('org.springframework.boot:spring-boot-dependencies:4.1.4') }
+subprojects { dependencies { implementation platform('org.springframework.boot:spring-boot-dependencies:4.2.1') } }`,
+			"/p/app/build.gradle": `dependencies { implementation 'org.springframework:spring-web' }`,
+		})
+		expect(moduleOf(summary, "app/build.gradle").spring).toMatchObject({
+			status: "match", dependencies: [{ version: "7.1.1" }],
+		})
+	})
+
+	it("Boot가 없어도 한 모듈에서 Framework 6과 7을 함께 쓰면 불일치로 보고합니다", () => {
+		const summary = run({
+			"/p/pom.xml": pom(deps(dep(framework, "spring-web", "6.2.19-egov.2"), dep(framework, "spring-core", "7.1.1"))),
+		})
+		expect(summary.modules[0].spring?.status).toBe("mismatch")
+	})
+
+	it("비교표 밖의 Boot와 독립 Framework 7은 지원을 추정하지 않습니다", () => {
+		const summary = run({
+			"/p/a/pom.xml": pom(parent(bootGroup, "spring-boot-starter-parent", "4.2.0") + deps(dep(framework, "spring-core"))),
+			"/p/b/pom.xml": pom(deps(dep(framework, "spring-web", "7.1.1"))),
+			"/p/c/pom.xml": pom(parent(bootGroup, "spring-boot-starter-parent", "3.5.16") + deps(dep(framework, "spring-web", "6.2.19"))),
+		})
+		expect(summary.modules.map((m) => m.spring?.status)).toEqual(["unknown", "unknown", undefined])
+	})
+})
+
 describe("checkProjectBuild", () => {
 	it("5.1 web형: BOM parent와 버전 없는 4개 의존성", () => {
 		const summary = run({ "/p/pom.xml": web51Pom })

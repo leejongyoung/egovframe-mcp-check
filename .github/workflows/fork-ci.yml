@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [work]
   push:
-    branches: [work]
+    branches: [work, feat/spring7-boot4-compat]
 
 permissions:
   contents: read
@@ -47,3 +47,30 @@ jobs:
           done
           test -d "$EGOV_ACCEPTANCE_DIR/egovframe-msa-portal-backend/msa-board-service"
       - run: npm test
+
+  effective-pom:
+    name: Maven effective POM / JDK ${{ matrix.java }} / Boot ${{ matrix.boot }}
+    if: github.repository == 'leejongyoung/egovframe-mcp-check'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        java: [17, 21, 25]
+        boot: ['4.1.4', '4.2.1']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: maven
+      - run: npm ci
+      - run: mvn --version
+      - run: node scripts/check-spring-pom.mjs ${{ matrix.boot }}

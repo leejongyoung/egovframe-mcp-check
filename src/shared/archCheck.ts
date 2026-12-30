@@ -108,6 +108,13 @@ export interface RequiredLibraryCheck {
 	evidence: string
 }
 
+/** 공개 Boot BOM 대조 결과입니다. 실행환경 적용 여부나 공식 지원 판정이 아닙니다. */
+export interface SpringVersionCheck {
+	status: "match" | "mismatch" | "unknown"
+	evidence: string
+	dependencies: { groupId: string; artifactId: string; version?: string; expected?: string }[]
+}
+
 /** 빌드 파일(모듈) 1개의 점검 결과 */
 export interface BuildModuleCheck {
 	/** 프로젝트 루트 기준 상대 경로 (구분자 "/") */
@@ -118,6 +125,7 @@ export interface BuildModuleCheck {
 	runtime: { generation: RuntimeGeneration | "unknown"; version?: string; source: RuntimeSource; evidence: string }
 	/** REQUIRED_LIBRARIES 순서로 4개 (aggregate면 []) */
 	requiredLibraries: RequiredLibraryCheck[]
+	spring?: SpringVersionCheck
 	result: "OK" | "NotFound" | "Unknown" | "Skipped"
 	notes?: string[]
 }

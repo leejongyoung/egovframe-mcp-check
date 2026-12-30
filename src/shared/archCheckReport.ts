@@ -12,7 +12,7 @@ import type { CheckState, ProjectCheckSummary } from "./archCheck.js"
 export interface ProjectReportRow {
 	/** 빌드 파일 상대 경로, 프로젝트 종합 행은 "*" */
 	module: string
-	/** "runtime" · 필수 라이브러리 이름 · "result" · "data-access-config" · "unclassified" · "version-consistency" */
+	/** "runtime" · 필수 라이브러리 이름 · "spring-bom-comparison" · "result" · "data-access-config" · "unclassified" · "version-consistency" */
 	item: string
 	status: string
 	evidence: string
@@ -42,6 +42,9 @@ export function projectReportRows(summary: ProjectCheckSummary): ProjectReportRo
 			for (const library of module.requiredLibraries) {
 				rows.push({ module: buildFile, item: library.name, status: library.status, evidence: library.evidence })
 			}
+		}
+		if (module.spring) {
+			rows.push({ module: buildFile, item: "spring-bom-comparison", status: module.spring.status, evidence: module.spring.evidence })
 		}
 		rows.push({ module: buildFile, item: "result", status: module.result, evidence: (module.notes ?? []).join("; ") })
 	}

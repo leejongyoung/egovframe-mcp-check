@@ -24,6 +24,7 @@ import type { GradleBuildModel, VersionCatalog } from "./gradleBuild.js"
 import type { ReadFile } from "./javaIndex.js"
 import { parseMavenPom, resolvePlaceholders } from "./mavenPom.js"
 import type { MavenCoordinate, MavenDependency, MavenPomModel } from "./mavenPom.js"
+import { checkSpringVersions } from "./springVersions.js"
 import {
 	REQUIRED_LIBRARIES,
 	RUNTIME_MODULE_GRAPH,
@@ -84,8 +85,8 @@ interface CollectedDependency {
 	artifactId: string
 	/** 해석된 버전 (`${`가 남지 않을 때만) */
 	version?: string
-	/** explicit: 선언 버전, managed: dependencyManagement 버전, bom: egov BOM 관리, none: 버전 없음·미해석 */
-	versionOrigin: "explicit" | "managed" | "bom" | "none"
+	/** explicit: 선언 버전, managed: dependencyManagement 버전, bom: egov BOM 관리 */
+	versionOrigin: "explicit" | "managed" | "bom" | "none" | "unresolved"
 	/** 모듈 키 또는 "*" */
 	exclusions: string[]
 }
@@ -107,6 +108,7 @@ interface ModuleModel {
 	/** 규칙 3 ①: 선언된 실행환경 버전 속성 (치환 후) */
 	runtimeProperty?: { name: string; value: string }
 	bom?: { artifactId: string; version: string }
+	spring?: BuildModuleCheck["spring"]
 	dependencies: CollectedDependency[]
 	moduleRefs: ModuleRef[]
 	notes: string[]
@@ -358,11 +360,12 @@ function buildMavenModule(
 	}
 	const baseProperties = { ...builtins, ...declared }
 
+	const platforms = chain.flatMap((model) => model.importedBoms)
 	let bom: ModuleModel["bom"]
 	const bomCoordinate =
 		externalParent && isEgovBom(externalParent)
 			? externalParent
-			: chain.flatMap((model) => model.importedBoms).find((bom) => isEgovBom(bom, baseProperties))
+			: platforms.find((bom) => isEgovBom(bom, baseProperties))
 	if (bomCoordinate) {
 		const version = resolveVersion(bomCoordinate.version, baseProperties, notes)
 		if (version) {
@@ -416,10 +419,14 @@ function buildMavenModule(
 			if (managedVersion) {
 				collected.version = managedVersion
 				collected.versionOrigin = "managed"
-			} else if (managedVersion === undefined && bom) {
+			} else if (managedVersion === null) {
+				collected.versionOrigin = "unresolved"
+			} else if (bom && toModuleKey(artifactId) !== null) {
 				collected.version = bom.version
 				collected.versionOrigin = "bom"
 			}
+		} else {
+			collected.versionOrigin = "unresolved"
 		}
 		dependencies.push(collected)
 	}
@@ -441,6 +448,7 @@ function buildMavenModule(
 		aggregate,
 		unreadable: false,
 		refKey: own.artifactId ? `maven:${resolve(own.groupId ?? "")}:${resolve(own.artifactId)}` : undefined,
+		spring: aggregate ? undefined : checkSpringVersions({ dependencies, properties, platforms, parent: externalParent }),
 		runtimeProperty: findRuntimeProperty(declared, properties),
 		bom,
 		dependencies,
@@ -503,6 +511,9 @@ function loadGradle(ctx: Context, file: string, depth = 0, visited = new Set<str
 			model.dependencies.push(...sub.model.dependencies)
 			model.inheritedDependencies.push(...sub.model.inheritedDependencies)
 			model.platforms.push(...sub.model.platforms)
+			if (sub.model.inheritedPlatforms) {
+				(model.inheritedPlatforms ??= []).push(...sub.model.inheritedPlatforms)
+			}
 			model.projectDependencies.push(...sub.model.projectDependencies)
 			model.properties = { ...sub.model.properties, ...model.properties }
 			for (const signal of sub.model.unresolvedSignals) {
@@ -605,7 +616,9 @@ function buildGradleModule(
 		if (version) {
 			collected.version = version
 			collected.versionOrigin = "explicit"
-		} else if (version === undefined && bom) {
+		} else if (version === null) {
+			collected.versionOrigin = "unresolved"
+		} else if (bom && toModuleKey(artifactId) !== null) {
 			collected.version = bom.version
 			collected.versionOrigin = "bom"
 		}
@@ -626,6 +639,12 @@ function buildGradleModule(
 		aggregate,
 		unreadable: false,
 		refKey: `gradle:${gradlePathOf(ctx.root, dir)}`,
+		spring: aggregate ? undefined : checkSpringVersions({
+			dependencies, properties,
+			platforms: root?.inheritedPlatforms ? model.platforms.concat(root.inheritedPlatforms) : model.platforms,
+			bootPlugin: model.bootPlugin,
+			dependencyManagementPlugin: model.dependencyManagementPlugin,
+		}),
 		runtimeProperty: findRuntimeProperty(declared, properties),
 		bom,
 		dependencies,
@@ -862,6 +881,9 @@ export function checkProjectBuild(input: BuildFileCheckInput): ProjectCheckSumma
 			runtime,
 			requiredLibraries,
 			result: skipped ? "Skipped" : moduleResult(requiredLibraries),
+		}
+		if (model.spring) {
+			check.spring = model.spring
 		}
 		if (notes.length > 0) {
 			check.notes = notes

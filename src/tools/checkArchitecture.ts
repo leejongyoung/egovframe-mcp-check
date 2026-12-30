@@ -280,6 +280,9 @@ function moduleLines(module: BuildModuleCheck): string[] {
   } else if (module.requiredLibraries.length > 0) {
     lines.push(`      ${module.requiredLibraries.map(formatRequiredLibrary).join("; ")}`);
   }
+  if (module.spring) {
+    lines.push(`      Spring dependency comparison (not eGovFrame support): ${module.spring.status} — ${module.spring.evidence}`);
+  }
   // 집계 모듈의 "aggregate pom" 류 note 는 바로 위 안내와 중복이므로 뺀다
   const notes = (module.notes ?? []).filter((note) => !(module.aggregate && /^aggregate/.test(note)));
   for (const note of notes) {
@@ -294,7 +297,7 @@ function modulesLines(modules: BuildModuleCheck[]): string[] {
     return [`  Modules: No Maven/Gradle build files found`];
   }
   const lines = [`  Modules:`];
-  const detailed = modules.length <= DETAILED_MODULES_LIMIT ? modules : modules.filter((m) => m.result !== "OK");
+  const detailed = modules.length <= DETAILED_MODULES_LIMIT ? modules : modules.filter((m) => m.result !== "OK" || m.spring);
   for (const module of detailed) {
     lines.push(...moduleLines(module));
   }
