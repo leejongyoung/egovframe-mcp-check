@@ -19,6 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: f6fd9bb87171891b25535e09dd0a5e78f30a3bd7
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
@@ -29,6 +30,134 @@ jobs:
           distribution: temurin
           java-version: ${{ matrix.java }}
       - run: npm ci
+      - name: Select Maven 3.9.16 for a controlled JVM comparison
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.16/apache-maven-3.9.16-bin.tar.gz
+          echo '831a8591fe20c8243b1dbe7d71e3244f31d1665b0804b2e825e38cbbe5ce0cafb8338851f90780735568773e0a6cd07bbec107cda0b896b008b861075358b6f6  apache-maven-3.9.16-bin.tar.gz' | sha512sum -c
+          tar -xzf apache-maven-3.9.16-bin.tar.gz
+          echo "$RUNNER_TEMP/apache-maven-3.9.16/bin" >> "$GITHUB_PATH"
+      - name: Resolve inheritance and dependency management using Maven
+        run: |
+          mvn -version
+          python3 - <<'PY'
+          import json, os, subprocess
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          work = Path(os.environ['RUNNER_TEMP'])
+          root = work / 'reactor'
+          group = 'org.egovframe.rte'
+          artifact = 'egovframe-rte-ptl-mvc'
+
+          def pom(folder, name, body, parent=None):
+              folder.mkdir(parents=True, exist_ok=True)
+              coords = f'<groupId>example</groupId><artifactId>{parent}</artifactId><version>1</version>'
+              prefix = f'<parent>{coords}</parent>' if parent else '<groupId>example</groupId><version>1</version>'
+              (folder / 'pom.xml').write_text(
+                  '<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>'
+                  f'{prefix}<artifactId>{name}</artifactId>{body}</project>')
+
+          def mvc(scope='', version='5.1.0', extra='', g=group):
+              version = f'<version>{version}</version>' if version else ''
+              scope = f'<scope>{scope}</scope>' if scope else ''
+              return f'<dependency><groupId>{g}</groupId><artifactId>{artifact}</artifactId>{version}{scope}{extra}</dependency>'
+
+          def deps(items):
+              return f'<dependencies>{items}</dependencies>' if items else ''
+
+          def managed(items):
+              return f'<dependencyManagement>{deps(items)}</dependencyManagement>'
+
+          def modules(names):
+              return '<packaging>pom</packaging><modules>' + ''.join(f'<module>{name}</module>' for name in names) + '</modules>'
+
+          bom = ('<dependency><groupId>${bom.group}</groupId><artifactId>egovframe-boot-starter-parent</artifactId>'
+                 '<version>5.1.0</version><type>pom</type><scope>import</scope></dependency>')
+          props = ('<properties><rte.group>org.egovframe.rte</rte.group><bom.group>org.egovframe.boot</bom.group>'
+                   '<test.scope>test</test.scope><is.optional>true</is.optional></properties>')
+          repo = '<repositories><repository><id>egovframe</id><url>https://maven.egovframe.go.kr/maven/</url></repository></repositories>'
+          parents = []
+          paths = {}
+
+          def family(name, body, children):
+              parents.append(name)
+              pom(root / name, name, modules(children) + props + repo + body, 'reactor')
+              for child, declaration in children.items():
+                  key = f'{name}-{child}'
+                  paths[key] = f'{name}/{child}/pom.xml'
+                  pom(root / name / child, key, declaration, name)
+
+          family('inherited', deps(mvc()), {
+              'sibling': '', 'test': deps(mvc('test')), 'provided': deps(mvc('provided')),
+              'runtime': deps(mvc('runtime')), 'test-property': deps(mvc('${test.scope}')),
+              'optional': deps(mvc(extra='<optional>true</optional>')),
+              'optional-property': deps(mvc(extra='<optional>${is.optional}</optional>')),
+              'classifier': deps(mvc('test', extra='<classifier>tests</classifier>')),
+              'test-jar': deps(mvc('test', extra='<type>test-jar</type>')),
+              'explicit-jar': deps(mvc('test', extra='<type>jar</type>')),
+          })
+          family('reverse', deps(mvc('test')), {
+              'sibling': '', 'runtime': deps(mvc('runtime')),
+              'compile': deps(mvc('compile')), 'provided': deps(mvc('provided')),
+          })
+          family('managed', managed(mvc('test')), {
+              'absent': '', 'implicit': deps(mvc(version='')),
+              'explicit': deps(mvc('compile', version='')),
+              'classifier': deps(mvc(extra='<classifier>tests</classifier>')),
+          })
+          for name, imports in [('local', ''), ('imported', bom)]:
+              family(name, managed(imports + mvc('test', '5.0.0', g='${rte.group}')), {
+                  'runtime': managed(mvc('runtime')) + deps(mvc(version='')),
+                  'omitted': managed(mvc()) + deps(mvc(version='')),
+                  'explicit': managed(mvc('runtime')) + deps(mvc('compile', version='')),
+              })
+          pom(root, 'reactor', modules(parents))
+          effective = work / 'effective.xml'
+          subprocess.run(['mvn', '-B', '-ntp', '-f', str(root / 'pom.xml'),
+                          'org.apache.maven.plugins:maven-help-plugin:3.5.1:effective-pom',
+                          f'-Doutput={effective}'], check=True)
+          expected = {}
+          for project in ET.parse(effective).getroot().findall('{*}project'):
+              key = project.findtext('{*}artifactId')
+              if key not in paths:
+                  continue
+              items = [d for d in project.findall('./{*}dependencies/{*}dependency')
+                       if d.findtext('{*}groupId') == group and d.findtext('{*}artifactId') == artifact]
+              active = any(d.findtext('{*}scope', 'compile') in ('compile', 'runtime', 'provided')
+                           and d.findtext('{*}optional', 'false').lower() != 'true' for d in items)
+              expected[paths[key]] = 'direct' if active else 'missing'
+          assert set(expected) == set(paths.values()) and len(expected) == 24
+          assert set(expected.values()) == {'direct', 'missing'}
+          (work / 'expected.json').write_text(json.dumps(expected))
+          PY
+      - name: Compare each effective POM with the running MCP server
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+          import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+
+          const dir = process.env.RUNNER_TEMP;
+          const expected = JSON.parse(readFileSync(`${dir}/expected.json`, 'utf8'));
+          const client = new Client({name: 'maven-acceptance', version: '1.0.0'});
+          await client.connect(new StdioClientTransport({command: process.execPath, args: ['build/index.js']}));
+          try {
+            const result = await client.callTool({name: 'egov_check_compliance', arguments: {projectPath: `${dir}/reactor`}});
+            assert.ok(!result.isError, result.content[0].text);
+            const actual = {};
+            const text = result.content.find(block => block.type === 'text').text;
+            for (const match of text.matchAll(/^  - (.+\/pom\.xml) \[maven\] .+\n +.*?ptl-mvc: (\w+)/gm)) {
+              actual[match[1]] = match[2];
+            }
+            assert.deepEqual(actual, expected);
+            for (const [path, status] of Object.entries(actual)) console.log(path, status);
+            console.log(`Maven and MCP agree on ${Object.keys(actual).length} child modules`);
+          } finally {
+            await client.close();
+          }
+          JS
       - name: Extract the six official acceptance projects
         env:
           GH_TOKEN: ${{ github.token }}
